@@ -1,0 +1,48 @@
+{
+  manifest_version: "0.1.0",
+  config_schema: {
+    type: "object",
+    properties: {
+      agent_model_candidates: {
+        type: "string",
+        default: "cerebras:llama3.1-8b,cerebras:qwen-3-235b-a22b-instruct-2507,openrouter:meta-llama/llama-3.3-70b-instruct:free"
+      },
+      agent_provider_priority: { type: "string", default: "cerebras,openrouter" },
+      agent_keys_inline: { type: "string", secret: true, default: "" },
+      cerebras_api_key: { type: "string", secret: true, default: "" },
+      openrouter_api_key: { type: "string", secret: true, default: "" },
+      cerebras_base_url: { type: "string", default: "https://api.cerebras.ai/v1" },
+      openrouter_base_url: { type: "string", default: "https://openrouter.ai/api/v1" },
+    },
+    required: ["agent_model_candidates"],
+    additionalProperties: false,
+  },
+  slots: {
+    proxy: { kind: "a2a", optional: true },
+  },
+  program: {
+    image: "ghcr.io/andrew7234/tau2-agentbeats-base-purple:latest",
+    entrypoint: ["uv", "run", "src/server.py", "--host", "0.0.0.0", "--port", "9009"],
+    env: {
+      AGENT_MODEL_CANDIDATES: "${config.agent_model_candidates}",
+      AGENT_PROVIDER_PRIORITY: "${config.agent_provider_priority}",
+      AGENT_KEYS_INLINE: "${config.agent_keys_inline}",
+      CEREBRAS_API_KEY: "${config.cerebras_api_key}",
+      OPENROUTER_API_KEY: "${config.openrouter_api_key}",
+      CEREBRAS_BASE_URL: "${config.cerebras_base_url}",
+      OPENROUTER_BASE_URL: "${config.openrouter_base_url}",
+      LOG_LEVEL: "INFO",
+    },
+    network: {
+      endpoints: [
+        { name: "endpoint", port: 9009 }
+      ]
+    }
+  },
+  provides: {
+    a2a: { kind: "a2a", endpoint: "endpoint" }
+  },
+  exports: {
+    a2a: "a2a"
+  }
+}

@@ -21,7 +21,7 @@
     proxy: { kind: "a2a", optional: true },
   },
   program: {
-    image: "ghcr.io/andrew7234/tau2-agentbeats-base-purple:latest",
+    image: "ghcr.io/nikiduki/agentx-competition:latest",
     entrypoint: ["uv", "run", "src/server.py", "--host", "0.0.0.0", "--port", "9009"],
     env: {
       AGENT_MODEL_CANDIDATES: "${config.agent_model_candidates}",

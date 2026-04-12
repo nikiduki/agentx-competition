@@ -19,3 +19,8 @@ keys.txt
 refs/
 *.log
 QUICK_SUBMIT_VALUES.local.txt
+
+# Local quick submit secret helpers
+QUICK_SUBMIT_FORM.md
+QUICK_SUBMIT_FORRM.local.txt
+QUCIK_SUBMIT_FORRM.local.txt

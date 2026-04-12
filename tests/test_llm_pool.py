@@ -11,8 +11,9 @@ from llm_pool import LLMRouter, _expand_key_entries, infer_provider_from_key  # 
 
 def test_infer_provider_from_key_prefixes():
     assert infer_provider_from_key("csk-abcdef") == "cerebras"
-    assert infer_provider_from_key("sk-or-v1-abcdef") is None
-    assert infer_provider_from_key("or-abcdef") is None
+    assert infer_provider_from_key("sk-or-v1-abcdef") == "fallback"
+    assert infer_provider_from_key("or-abcdef") == "fallback"
+    assert infer_provider_from_key("sk-proj-abcdef") == "fallback"
     assert infer_provider_from_key("random") is None
 
 
@@ -237,3 +238,46 @@ def test_optional_fallback_provider_is_added_only_when_configured(monkeypatch):
     fallback_slots = router.keys_by_provider.get("fallback", [])
     assert len(fallback_slots) == 1
     assert fallback_slots[0].key == "sk-fallback-123456"
+
+
+def test_router_retries_without_response_format_when_provider_rejects_it(monkeypatch):
+    monkeypatch.setenv("AGENT_KEYS_INLINE", "fallback:sk-fallback-123456")
+    monkeypatch.setenv("AGENT_PROVIDER_PRIORITY", "fallback")
+    monkeypatch.setenv("AGENT_MODEL_CANDIDATES", "")
+    monkeypatch.setenv("FALLBACK_BASE_URL", "https://openrouter.example/v1")
+    monkeypatch.setenv("AGENT_FALLBACK_MODEL", "openai/gpt-4o-mini")
+    monkeypatch.delenv("AGENT_KEYS_FILE", raising=False)
+
+    router = LLMRouter()
+    calls: list[dict[str, object]] = []
+
+    def fake_post_chat_completion(*, base_url, key, model, messages, response_format, temperature, max_tokens):
+        calls.append({"key": key, "model": model, "response_format": response_format})
+        if len(calls) == 1:
+            request = httpx.Request("POST", f"{base_url}/chat/completions")
+            response = httpx.Response(
+                400,
+                request=request,
+                text='{"error":{"code":"unsupported_parameter","message":"response_format is not supported"}}',
+            )
+            raise httpx.HTTPStatusError("unsupported response_format", request=request, response=response)
+        return {
+            "choices": [
+                {
+                    "message": {
+                        "content": '{"name":"respond","arguments":{"content":"ok"}}'
+                    }
+                }
+            ]
+        }
+
+    monkeypatch.setattr(router, "_post_chat_completion", fake_post_chat_completion)
+    out = router.complete_chat(
+        messages=[{"role": "user", "content": "hi"}],
+        response_format={"type": "json_object"},
+    )
+
+    assert out["choices"][0]["message"]["content"]
+    assert len(calls) == 2
+    assert calls[0]["response_format"] == {"type": "json_object"}
+    assert calls[1]["response_format"] is None

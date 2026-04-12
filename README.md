@@ -5,7 +5,7 @@ Policy-aware purple agent for **tau2-agentbeats** with:
 - structured decision controller (one action per turn)
 - strict JSON normalization / safe fallback behavior
 - domain playbooks (airline / retail / telecom)
-- provider/key failover routing for Cerebras (+ optional OpenAI-compatible fallback)
+- provider/key failover routing for Cerebras (+ optional generic OpenAI-compatible fallback)
 
 This project is based on the official purple baseline template, but the controller/prompting architecture is rewritten.
 
@@ -52,10 +52,12 @@ Key policy:
   - `FALLBACK_BASE_URL`
   - `FALLBACK_API_KEY`
   - `AGENT_FALLBACK_MODEL`
+  - works for OpenRouter/OpenAI/other OpenAI-compatible endpoints without renaming env variables
 
 Supported key inference by prefix:
 
 - `csk-...` -> `cerebras`
+- `sk-...`, `sk-or-...`, `or-...`, `gsk_...`, `xai-...` -> `fallback`
 
 Example `keys.txt`:
 
@@ -64,6 +66,21 @@ cerebras:csk-...
 cerebras:csk-...
 fallback:sk-...
 ```
+
+### OpenRouter GPT-4o mini fallback (example)
+
+```text
+AGENT_MODEL_CANDIDATES=cerebras:qwen-3-235b-a22b-instruct-2507
+AGENT_PROVIDER_PRIORITY=cerebras,fallback
+FALLBACK_BASE_URL=https://openrouter.ai/api/v1
+AGENT_FALLBACK_MODEL=openai/gpt-4o-mini
+FALLBACK_API_KEY=sk-or-v1-...
+```
+
+Router behavior:
+- Cerebras stays primary.
+- Fallback is tried only on failures.
+- If provider rejects `response_format`, router retries once without it (improves compatibility/quality on some endpoints).
 
 ---
 

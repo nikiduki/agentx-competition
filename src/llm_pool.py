@@ -46,6 +46,8 @@ def infer_provider_from_key(key: str) -> str | None:
         return None
     if lower.startswith("csk-"):
         return "cerebras"
+    if lower.startswith(("sk-", "or-", "gsk_", "xai-")):
+        return "fallback"
     return None
 
 
@@ -323,6 +325,22 @@ class LLMRouter:
         return False
 
     @staticmethod
+    def _is_response_format_unsupported(status: int, code: str, message: str) -> bool:
+        lowered = f"{code} {message}".lower()
+        if status not in {400, 404, 415, 422}:
+            return False
+        return any(
+            token in lowered
+            for token in [
+                "response_format",
+                "json_schema",
+                "json_object",
+                "unsupported parameter",
+                "unsupported field",
+            ]
+        )
+
+    @staticmethod
     def _extract_error_fields(body: str) -> tuple[str, str]:
         try:
             parsed = json.loads(body)
@@ -342,17 +360,18 @@ class LLMRouter:
         key: str,
         model: str,
         messages: list[dict[str, Any]],
-        response_format: dict[str, Any],
+        response_format: dict[str, Any] | None,
         temperature: float,
         max_tokens: int,
     ) -> dict[str, Any]:
         payload = {
             "model": model,
             "messages": messages,
-            "response_format": response_format,
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
+        if response_format is not None:
+            payload["response_format"] = response_format
         with httpx.Client(timeout=self.timeout_s) as client:
             response = client.post(
                 f"{base_url}/chat/completions",
@@ -405,6 +424,22 @@ class LLMRouter:
                         status_code = http_error.response.status_code
                         body = http_error.response.text
                         code, message = self._extract_error_fields(body)
+                        if self._is_response_format_unsupported(status_code, code, message):
+                            try:
+                                response = self._post_chat_completion(
+                                    base_url=candidate.base_url,
+                                    key=slot.key,
+                                    model=candidate.model,
+                                    messages=messages,
+                                    response_format=None,
+                                    temperature=temperature,
+                                    max_tokens=max_tokens,
+                                )
+                                self.provider_offsets[candidate.provider] = idx
+                                return response
+                            except (httpx.RequestError, httpx.HTTPStatusError, TimeoutError, json.JSONDecodeError):
+                                # continue with regular failure handling below
+                                pass
                         terminal = self._is_terminal_key_error(status_code, code, message)
                         retryable = self._is_retryable_error(status_code, code, message)
 

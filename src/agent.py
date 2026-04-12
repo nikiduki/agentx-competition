@@ -50,6 +50,7 @@ Rules:
 6) Keep output strictly as one JSON object.
 7) For tool calls, use ONLY parameter names from the selected tool schema.
 8) Never send placeholder values like "not provided", "unknown", "n/a", or null-like strings.
+9) If required identifiers are already present in transcript/state, prefer a concrete tool step over repeating clarification.
 
 JSON schema:
 {

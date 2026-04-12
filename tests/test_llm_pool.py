@@ -6,7 +6,7 @@ import httpx
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from llm_pool import CEREBRAS_EMERGENCY_FALLBACK, LLMRouter, infer_provider_from_key  # noqa: E402
+from llm_pool import LLMRouter, infer_provider_from_key  # noqa: E402
 
 
 def test_infer_provider_from_key_prefixes():
@@ -74,13 +74,28 @@ def test_router_raises_after_all_failures(monkeypatch):
         assert "All providers/models/keys failed" in str(exc)
 
 
-def test_router_appends_cerebras_qwen_fallback(monkeypatch):
-    monkeypatch.setenv("AGENT_MODEL_CANDIDATES", "cerebras:broken-model")
+def test_default_model_candidates_match_policy(monkeypatch):
+    monkeypatch.delenv("AGENT_MODEL_CANDIDATES", raising=False)
     monkeypatch.setenv("AGENT_KEYS_INLINE", "cerebras:csk-key-111111")
     monkeypatch.delenv("AGENT_KEYS_FILE", raising=False)
 
     router = LLMRouter()
-    cerebras_models = [c.model for c in router.model_candidates if c.provider == "cerebras"]
+    models = [(c.provider, c.model) for c in router.model_candidates]
+    assert models == [
+        ("cerebras", "qwen-3-235b-a22b-instruct-2507"),
+        ("openrouter", "minimax/minimax-m2.5:free"),
+    ]
 
-    assert "broken-model" in cerebras_models
-    assert CEREBRAS_EMERGENCY_FALLBACK in cerebras_models
+
+def test_cerebras_uses_only_first_loaded_key(monkeypatch):
+    monkeypatch.setenv(
+        "AGENT_KEYS_INLINE",
+        "cerebras:csk-key-111111\ncerebras:csk-key-222222\nopenrouter:sk-or-v1-test",
+    )
+    monkeypatch.setenv("AGENT_MODEL_CANDIDATES", "cerebras:qwen-3-235b-a22b-instruct-2507")
+    monkeypatch.delenv("AGENT_KEYS_FILE", raising=False)
+
+    router = LLMRouter()
+    cerebras_slots = router.keys_by_provider.get("cerebras", [])
+    assert len(cerebras_slots) == 1
+    assert cerebras_slots[0].key == "csk-key-111111"

@@ -5,7 +5,7 @@ Policy-aware purple agent for **tau2-agentbeats** with:
 - structured decision controller (one action per turn)
 - strict JSON normalization / safe fallback behavior
 - domain playbooks (airline / retail / telecom)
-- **multi-key failover pool** for free-model routing (Cerebras/OpenRouter)
+- provider/model failover routing for free models (Cerebras/OpenRouter)
 
 This project is based on the official purple baseline template, but the controller/prompting architecture is rewritten.
 
@@ -43,6 +43,10 @@ The agent loads keys in this order:
 2. `AGENT_KEYS_CSV` (comma-separated)
 3. `AGENT_KEYS_FILE` (default `keys.txt`, one key per line)
 4. single-key env fallback (`CEREBRAS_API_KEY`, `OPENROUTER_API_KEY`)
+
+Key policy:
+- for **Cerebras**, only the **first discovered key** is used
+- for **OpenRouter**, standard env/file loading applies
 
 Supported key inference by prefix:
 

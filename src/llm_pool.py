@@ -8,11 +8,9 @@ import httpx
 
 
 DEFAULT_MODEL_CANDIDATES = (
-    "cerebras:llama3.1-8b,"
     "cerebras:qwen-3-235b-a22b-instruct-2507,"
-    "openrouter:meta-llama/llama-3.3-70b-instruct:free"
+    "openrouter:minimax/minimax-m2.5:free"
 )
-CEREBRAS_EMERGENCY_FALLBACK = "qwen-3-235b-a22b-instruct-2507"
 
 
 def _parse_csv(raw: str) -> list[str]:
@@ -92,24 +90,9 @@ class LLMRouter:
                 continue
             parsed.append(ModelCandidate(provider=provider, model=model, base_url=base_url))
 
-        has_cerebras = any(c.provider == "cerebras" for c in parsed)
-        has_cerebras_fallback = any(
-            c.provider == "cerebras" and c.model == CEREBRAS_EMERGENCY_FALLBACK
-            for c in parsed
-        )
-        cerebras_url = self.provider_to_base_url.get("cerebras")
-        if has_cerebras and not has_cerebras_fallback and cerebras_url:
-            parsed.append(
-                ModelCandidate(
-                    provider="cerebras",
-                    model=CEREBRAS_EMERGENCY_FALLBACK,
-                    base_url=cerebras_url,
-                )
-            )
-
         if not parsed:
             raise LLMRouterError(
-                "No AGENT_MODEL_CANDIDATES configured. Example: cerebras:llama3.1-8b"
+                "No AGENT_MODEL_CANDIDATES configured. Example: cerebras:qwen-3-235b-a22b-instruct-2507"
             )
 
         # Respect provider priority while preserving candidate order within provider.
@@ -225,6 +208,10 @@ class LLMRouter:
         by_provider: dict[str, list[KeySlot]] = {}
         for slot in slots:
             by_provider.setdefault(slot.provider, []).append(slot)
+
+        # User policy: keep only the first Cerebras key for deterministic provider behavior.
+        if by_provider.get("cerebras"):
+            by_provider["cerebras"] = by_provider["cerebras"][:1]
 
         if not by_provider:
             raise LLMRouterError(

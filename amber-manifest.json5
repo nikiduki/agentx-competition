@@ -5,7 +5,7 @@
     properties: {
       agent_model_candidates: {
         type: "string",
-        default: "cerebras:llama3.1-8b,cerebras:qwen-3-235b-a22b-instruct-2507,openrouter:meta-llama/llama-3.3-70b-instruct:free"
+        default: "cerebras:qwen-3-235b-a22b-instruct-2507,openrouter:minimax/minimax-m2.5:free"
       },
       agent_provider_priority: { type: "string", default: "cerebras,openrouter" },
       agent_keys_inline: { type: "string", secret: true, default: "" },

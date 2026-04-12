@@ -17,6 +17,29 @@ def _parse_csv(raw: str) -> list[str]:
     return [item.strip() for item in raw.split(",") if item.strip()]
 
 
+def _expand_key_entries(raw: str) -> list[str]:
+    value = raw.strip()
+    if not value:
+        return []
+
+    normalized = (
+        value.replace("\\r\\n", "\n")
+        .replace("\\n", "\n")
+        .replace("\\r", "\n")
+    )
+
+    entries: list[str] = []
+    for line in normalized.splitlines():
+        chunk = line.strip()
+        if not chunk or chunk.startswith("#"):
+            continue
+        for part in chunk.replace(";", ",").split(","):
+            token = part.strip()
+            if token and not token.startswith("#"):
+                entries.append(token)
+    return entries
+
+
 def infer_provider_from_key(key: str) -> str | None:
     lower = key.strip().lower()
     if not lower:
@@ -102,13 +125,11 @@ class LLMRouter:
 
     def _load_keys(self) -> dict[str, list[KeySlot]]:
         slots: list[KeySlot] = []
+        file_slots: list[KeySlot] = []
 
         inline_keys = os.getenv("AGENT_KEYS_INLINE", "").strip()
         if inline_keys:
-            for line_no, raw_line in enumerate(inline_keys.splitlines(), start=1):
-                line = raw_line.strip()
-                if not line or line.startswith("#"):
-                    continue
+            for line_no, line in enumerate(_expand_key_entries(inline_keys), start=1):
                 provider = None
                 key = line
                 if ":" in line:
@@ -129,7 +150,7 @@ class LLMRouter:
 
         csv_keys = os.getenv("AGENT_KEYS_CSV", "").strip()
         if csv_keys:
-            for idx, raw in enumerate(_parse_csv(csv_keys), start=1):
+            for idx, raw in enumerate(_expand_key_entries(csv_keys), start=1):
                 provider = None
                 key = raw
                 if ":" in raw:
@@ -182,13 +203,13 @@ class LLMRouter:
                     if not provider or not key:
                         continue
 
-                    slots.append(
-                        KeySlot(
-                            provider=provider,
-                            key=key,
-                            label=f"{provider}:{line_no}:{mask_key(key)}",
-                        )
+                    slot = KeySlot(
+                        provider=provider,
+                        key=key,
+                        label=f"{provider}:{line_no}:{mask_key(key)}",
                     )
+                    slots.append(slot)
+                    file_slots.append(slot)
 
         # Optional direct env keys
         for provider, env_name in [
@@ -205,13 +226,41 @@ class LLMRouter:
                     )
                 )
 
-        by_provider: dict[str, list[KeySlot]] = {}
+        deduped_slots: list[KeySlot] = []
+        seen: set[tuple[str, str]] = set()
         for slot in slots:
+            key = (slot.provider, slot.key)
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped_slots.append(slot)
+
+        deduped_file_slots: list[KeySlot] = []
+        seen_file: set[tuple[str, str]] = set()
+        for slot in file_slots:
+            key = (slot.provider, slot.key)
+            if key in seen_file:
+                continue
+            seen_file.add(key)
+            deduped_file_slots.append(slot)
+
+        by_provider: dict[str, list[KeySlot]] = {}
+        for slot in deduped_slots:
             by_provider.setdefault(slot.provider, []).append(slot)
 
-        # User policy: keep only the first Cerebras key for deterministic provider behavior.
+        cerebras_pool_size_raw = os.getenv("AGENT_CEREBRAS_POOL_SIZE", "10").strip()
+        try:
+            cerebras_pool_size = max(1, int(cerebras_pool_size_raw))
+        except ValueError:
+            cerebras_pool_size = 10
+
+        # Prefer the first N Cerebras keys from keys.txt, falling back to loaded order.
         if by_provider.get("cerebras"):
-            by_provider["cerebras"] = by_provider["cerebras"][:1]
+            file_cerebras = [slot for slot in deduped_file_slots if slot.provider == "cerebras"]
+            if file_cerebras:
+                by_provider["cerebras"] = file_cerebras[:cerebras_pool_size]
+            else:
+                by_provider["cerebras"] = by_provider["cerebras"][:cerebras_pool_size]
 
         if not by_provider:
             raise LLMRouterError(

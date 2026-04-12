@@ -9,7 +9,9 @@ from agent import (  # noqa: E402
     ConversationState,
     RESPOND_ACTION_NAME,
     choose_anti_loop_action,
+    extract_first_json_value,
     normalize_action,
+    parse_controller_output,
     parse_contract,
     update_known_entities,
 )
@@ -168,3 +170,34 @@ def test_choose_anti_loop_action_calls_reservation_lookup():
         "name": "get_reservation_details",
         "arguments": {"reservation_id": "EHGLP3"},
     }
+
+
+def test_parse_controller_output_handles_none_as_empty():
+    try:
+        parse_controller_output(None)  # type: ignore[arg-type]
+        raise AssertionError("Expected ValueError")
+    except ValueError as exc:
+        assert "empty" in str(exc).lower()
+
+
+def test_extract_first_json_value_non_string_is_json_error():
+    try:
+        extract_first_json_value(None)  # type: ignore[arg-type]
+        raise AssertionError("Expected JSONDecodeError")
+    except Exception as exc:  # noqa: BLE001
+        assert type(exc).__name__ == "JSONDecodeError"
+
+
+def test_normalize_action_handles_non_list_tool_specs():
+    state = _state_with_tools("known_tool")
+    state.contract.tool_specs["known_tool"] = {
+        "allowed_keys": None,
+        "required_keys": None,
+    }
+    controller = {
+        "mode": "act",
+        "policy_status": "allowed",
+        "selected_action": {"name": "known_tool", "arguments": {"x": "y"}},
+    }
+    action = normalize_action(controller, state)
+    assert action == {"name": "known_tool", "arguments": {"x": "y"}}

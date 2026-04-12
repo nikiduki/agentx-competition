@@ -6,7 +6,7 @@ import httpx
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from llm_pool import LLMRouter, infer_provider_from_key  # noqa: E402
+from llm_pool import LLMRouter, _expand_key_entries, infer_provider_from_key  # noqa: E402
 
 
 def test_infer_provider_from_key_prefixes():
@@ -14,6 +14,20 @@ def test_infer_provider_from_key_prefixes():
     assert infer_provider_from_key("sk-or-v1-abcdef") == "openrouter"
     assert infer_provider_from_key("or-abcdef") == "openrouter"
     assert infer_provider_from_key("random") is None
+
+
+def test_expand_key_entries_supports_escaped_newlines_and_commas():
+    raw = (
+        "cerebras:csk-key-111111\\n"
+        "cerebras:csk-key-222222,openrouter:sk-or-v1-abcdef;"
+        "cerebras:csk-key-333333"
+    )
+    assert _expand_key_entries(raw) == [
+        "cerebras:csk-key-111111",
+        "cerebras:csk-key-222222",
+        "openrouter:sk-or-v1-abcdef",
+        "cerebras:csk-key-333333",
+    ]
 
 
 def test_router_rotates_keys_on_network_error(monkeypatch):
@@ -52,6 +66,75 @@ def test_router_rotates_keys_on_network_error(monkeypatch):
     assert response["choices"][0]["message"]["content"]
 
 
+def test_router_parses_inline_escaped_newline_pool(monkeypatch):
+    monkeypatch.setenv(
+        "AGENT_KEYS_INLINE",
+        "cerebras:csk-key-111111\\ncerebras:csk-key-222222\\nopenrouter:sk-or-v1-test",
+    )
+    monkeypatch.setenv("AGENT_MODEL_CANDIDATES", "cerebras:qwen-3-235b-a22b-instruct-2507")
+    monkeypatch.setenv("AGENT_KEYS_FILE", "/tmp/does-not-exist-keys.txt")
+
+    router = LLMRouter()
+    cerebras_slots = router.keys_by_provider.get("cerebras", [])
+    assert len(cerebras_slots) == 2
+    assert [slot.key for slot in cerebras_slots] == ["csk-key-111111", "csk-key-222222"]
+
+
+def test_router_rotates_cerebras_keys_on_http_429(monkeypatch, tmp_path):
+    keys_file = tmp_path / "keys.txt"
+    keys_file.write_text(
+        "\n".join(
+            [
+                "csk-key-111111",
+                "csk-key-222222",
+                "csk-key-333333",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AGENT_MODEL_CANDIDATES", "cerebras:qwen-3-235b-a22b-instruct-2507")
+    monkeypatch.setenv("AGENT_KEYS_FILE", str(keys_file))
+    monkeypatch.setenv("AGENT_CEREBRAS_POOL_SIZE", "10")
+    monkeypatch.delenv("AGENT_KEYS_INLINE", raising=False)
+
+    router = LLMRouter()
+    calls: list[str] = []
+
+    def fake_post_chat_completion(*, base_url, key, model, messages, response_format, temperature, max_tokens):
+        calls.append(key)
+        if len(calls) == 1:
+            request = httpx.Request("POST", f"{base_url}/chat/completions")
+            response = httpx.Response(
+                429,
+                request=request,
+                text='{"error":{"code":"rate_limit","message":"too many requests"}}',
+            )
+            raise httpx.HTTPStatusError("rate limited", request=request, response=response)
+        return {
+            "choices": [
+                {
+                    "message": {
+                        "content": '{"name":"respond","arguments":{"content":"ok"}}'
+                    }
+                }
+            ]
+        }
+
+    monkeypatch.setattr(router, "_post_chat_completion", fake_post_chat_completion)
+
+    response = router.complete_chat(
+        messages=[{"role": "user", "content": "hi"}],
+        response_format={"type": "json_object"},
+        temperature=0.0,
+        max_tokens=32,
+    )
+
+    assert len(calls) >= 2
+    assert calls[0] != calls[1]
+    assert response["choices"][0]["message"]["content"]
+
+
 def test_router_raises_after_all_failures(monkeypatch):
     monkeypatch.setenv("AGENT_MODEL_CANDIDATES", "cerebras:llama3.1-8b")
     monkeypatch.setenv("AGENT_KEYS_INLINE", "cerebras:csk-key-111111")
@@ -87,15 +170,17 @@ def test_default_model_candidates_match_policy(monkeypatch):
     ]
 
 
-def test_cerebras_uses_only_first_loaded_key(monkeypatch):
-    monkeypatch.setenv(
-        "AGENT_KEYS_INLINE",
-        "cerebras:csk-key-111111\ncerebras:csk-key-222222\nopenrouter:sk-or-v1-test",
-    )
+def test_cerebras_pool_uses_first_10_keys_from_file(monkeypatch, tmp_path):
+    key_lines = [f"csk-key-{i:02d}" for i in range(1, 13)]
+    keys_file = tmp_path / "keys.txt"
+    keys_file.write_text("\n".join(key_lines) + "\n", encoding="utf-8")
+
+    monkeypatch.setenv("AGENT_KEYS_FILE", str(keys_file))
     monkeypatch.setenv("AGENT_MODEL_CANDIDATES", "cerebras:qwen-3-235b-a22b-instruct-2507")
-    monkeypatch.delenv("AGENT_KEYS_FILE", raising=False)
+    monkeypatch.setenv("AGENT_CEREBRAS_POOL_SIZE", "10")
+    monkeypatch.delenv("AGENT_KEYS_INLINE", raising=False)
 
     router = LLMRouter()
     cerebras_slots = router.keys_by_provider.get("cerebras", [])
-    assert len(cerebras_slots) == 1
-    assert cerebras_slots[0].key == "csk-key-111111"
+    assert len(cerebras_slots) == 10
+    assert [slot.key for slot in cerebras_slots] == key_lines[:10]

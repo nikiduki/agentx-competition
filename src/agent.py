@@ -248,11 +248,7 @@ class Agent:
                         temperature=0.0,
                         max_tokens=1100,
                     )
-                    raw_content = (
-                        response.get("choices", [{}])[0]
-                        .get("message", {})
-                        .get("content", "")
-                    )
+                    raw_content = _extract_message_content_from_response(response)
                     try:
                         controller = parse_controller_output(raw_content)
                     except (ValueError, json.JSONDecodeError):
@@ -262,11 +258,7 @@ class Agent:
                             temperature=0.0,
                             max_tokens=700,
                         )
-                        repaired_raw = (
-                            repair_response.get("choices", [{}])[0]
-                            .get("message", {})
-                            .get("content", "")
-                        )
+                        repaired_raw = _extract_message_content_from_response(repair_response)
                         controller = parse_controller_output(repaired_raw)
                     action = normalize_action(controller, state)
                     apply_state_delta(state, controller)
@@ -318,6 +310,10 @@ def _extract_between(text: str, start: str, end: str | None) -> str | None:
 
 
 def extract_first_json_value(text: str) -> Any:
+    if not isinstance(text, str):
+        raise json.JSONDecodeError("Input is not a string", str(text), 0)
+    if not text:
+        raise json.JSONDecodeError("Empty input", text, 0)
     decoder = json.JSONDecoder()
     for idx, ch in enumerate(text):
         if ch not in "[{":
@@ -470,10 +466,76 @@ def build_repair_messages(raw_content: str) -> list[dict[str, str]]:
 
 
 def parse_controller_output(raw_content: str) -> dict[str, Any]:
+    if not isinstance(raw_content, str):
+        raw_content = _stringify_content(raw_content)
+    if not raw_content.strip():
+        raise ValueError("Controller response is empty")
     parsed = extract_first_json_value(raw_content)
     if not isinstance(parsed, dict):
         raise ValueError("Controller response must be a JSON object")
     return parsed
+
+
+def _stringify_content(content: Any) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, (dict, list)):
+        try:
+            return json.dumps(content, ensure_ascii=False)
+        except (TypeError, ValueError):
+            return str(content)
+    return str(content)
+
+
+def _extract_message_content(message: Any) -> str:
+    if not isinstance(message, dict):
+        return ""
+
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        fragments: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                fragments.append(item)
+            elif isinstance(item, dict):
+                text = item.get("text")
+                if isinstance(text, str):
+                    fragments.append(text)
+        if fragments:
+            return "\n".join(fragments)
+
+    function_call = message.get("function_call")
+    if isinstance(function_call, dict):
+        arguments = function_call.get("arguments")
+        if isinstance(arguments, str) and arguments.strip():
+            return arguments
+
+    tool_calls = message.get("tool_calls")
+    if isinstance(tool_calls, list):
+        for call in tool_calls:
+            if not isinstance(call, dict):
+                continue
+            function = call.get("function")
+            if not isinstance(function, dict):
+                continue
+            arguments = function.get("arguments")
+            if isinstance(arguments, str) and arguments.strip():
+                return arguments
+
+    return _stringify_content(content)
+
+
+def _extract_message_content_from_response(response: dict[str, Any]) -> str:
+    choices = response.get("choices", [])
+    if isinstance(choices, list) and choices:
+        first = choices[0]
+        if isinstance(first, dict):
+            return _extract_message_content(first.get("message"))
+    return ""
 
 
 def _is_placeholder(value: Any) -> bool:
@@ -538,8 +600,12 @@ def normalize_action(controller: dict[str, Any], state: ConversationState) -> di
         spec = contract.tool_specs.get(name, {})
         allowed_keys = spec.get("allowed_keys", [])
         required_keys = spec.get("required_keys", [])
+        if not isinstance(allowed_keys, list):
+            allowed_keys = []
+        if not isinstance(required_keys, list):
+            required_keys = []
 
-        if isinstance(allowed_keys, list) and allowed_keys:
+        if allowed_keys:
             args = {k: v for k, v in args.items() if k in allowed_keys and not _is_placeholder(v)}
         else:
             args = {k: v for k, v in args.items() if not _is_placeholder(v)}

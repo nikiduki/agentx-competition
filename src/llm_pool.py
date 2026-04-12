@@ -8,9 +8,9 @@ import httpx
 
 
 DEFAULT_MODEL_CANDIDATES = (
-    "cerebras:qwen-3-235b-a22b-instruct-2507,"
-    "openrouter:minimax/minimax-m2.5:free"
+    "cerebras:qwen-3-235b-a22b-instruct-2507"
 )
+SUPPORTED_PROVIDERS = {"cerebras", "fallback"}
 
 
 def _parse_csv(raw: str) -> list[str]:
@@ -46,8 +46,6 @@ def infer_provider_from_key(key: str) -> str | None:
         return None
     if lower.startswith("csk-"):
         return "cerebras"
-    if lower.startswith("sk-or-") or lower.startswith("or-"):
-        return "openrouter"
     return None
 
 
@@ -81,12 +79,14 @@ class LLMRouter:
         self.max_retries = int(os.getenv("AGENT_LLM_MAX_RETRIES", "2"))
         self.timeout_s = int(os.getenv("AGENT_LLM_TIMEOUT_SECONDS", "90"))
         self.provider_priority = _parse_csv(
-            os.getenv("AGENT_PROVIDER_PRIORITY", "cerebras,openrouter")
+            os.getenv("AGENT_PROVIDER_PRIORITY", "cerebras,fallback")
         )
+        fallback_base = os.getenv("FALLBACK_BASE_URL", "").strip().rstrip("/")
         self.provider_to_base_url = {
             "cerebras": os.getenv("CEREBRAS_BASE_URL", "https://api.cerebras.ai/v1").rstrip("/"),
-            "openrouter": os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/"),
         }
+        if fallback_base:
+            self.provider_to_base_url["fallback"] = fallback_base
 
         self.keys_by_provider = self._load_keys()
         self.model_candidates = self._load_model_candidates()
@@ -99,6 +99,9 @@ class LLMRouter:
     def _load_model_candidates(self) -> list[ModelCandidate]:
         raw = os.getenv("AGENT_MODEL_CANDIDATES", DEFAULT_MODEL_CANDIDATES)
         items = _parse_csv(raw)
+        fallback_model = os.getenv("AGENT_FALLBACK_MODEL", "").strip()
+        if fallback_model and "fallback" in self.provider_to_base_url:
+            items.append(f"fallback:{fallback_model}")
         parsed: list[ModelCandidate] = []
         for item in items:
             if ":" not in item:
@@ -134,7 +137,7 @@ class LLMRouter:
                 key = line
                 if ":" in line:
                     maybe_provider, maybe_key = line.split(":", 1)
-                    if maybe_provider.lower() in {"cerebras", "openrouter"}:
+                    if maybe_provider.lower() in SUPPORTED_PROVIDERS:
                         provider = maybe_provider.lower()
                         key = maybe_key.strip()
                 provider = provider or infer_provider_from_key(key)
@@ -155,7 +158,7 @@ class LLMRouter:
                 key = raw
                 if ":" in raw:
                     maybe_provider, maybe_key = raw.split(":", 1)
-                    if maybe_provider.lower() in {"cerebras", "openrouter"}:
+                    if maybe_provider.lower() in SUPPORTED_PROVIDERS:
                         provider = maybe_provider.lower()
                         key = maybe_key.strip()
                 provider = provider or infer_provider_from_key(key)
@@ -181,7 +184,7 @@ class LLMRouter:
 
                     if ":" in line:
                         maybe_provider, maybe_key = line.split(":", 1)
-                        if maybe_provider.lower() in {"cerebras", "openrouter"}:
+                        if maybe_provider.lower() in SUPPORTED_PROVIDERS:
                             provider = maybe_provider.lower()
                             key = maybe_key.strip()
                     elif "=" in line:
@@ -191,10 +194,10 @@ class LLMRouter:
                         if maybe_name in {
                             "cerebras",
                             "cerebras_api_key",
-                            "openrouter",
-                            "openrouter_api_key",
+                            "fallback",
+                            "fallback_api_key",
                         }:
-                            provider = "cerebras" if "cerebras" in maybe_name else "openrouter"
+                            provider = "cerebras" if "cerebras" in maybe_name else "fallback"
                             key = maybe_value
                         else:
                             key = maybe_value
@@ -214,7 +217,7 @@ class LLMRouter:
         # Optional direct env keys
         for provider, env_name in [
             ("cerebras", "CEREBRAS_API_KEY"),
-            ("openrouter", "OPENROUTER_API_KEY"),
+            ("fallback", "FALLBACK_API_KEY"),
         ]:
             env_value = os.getenv(env_name, "").strip()
             if env_value:
@@ -248,23 +251,26 @@ class LLMRouter:
         for slot in deduped_slots:
             by_provider.setdefault(slot.provider, []).append(slot)
 
-        cerebras_pool_size_raw = os.getenv("AGENT_CEREBRAS_POOL_SIZE", "10").strip()
+        cerebras_pool_size_raw = os.getenv("AGENT_CEREBRAS_POOL_SIZE", "0").strip()
         try:
-            cerebras_pool_size = max(1, int(cerebras_pool_size_raw))
+            cerebras_pool_size = int(cerebras_pool_size_raw)
         except ValueError:
-            cerebras_pool_size = 10
+            cerebras_pool_size = 0
 
-        # Prefer the first N Cerebras keys from keys.txt, falling back to loaded order.
+        # Prefer keys from keys.txt, falling back to loaded order.
+        # AGENT_CEREBRAS_POOL_SIZE <= 0 means "use all discovered Cerebras keys".
         if by_provider.get("cerebras"):
             file_cerebras = [slot for slot in deduped_file_slots if slot.provider == "cerebras"]
+            limit = None if cerebras_pool_size <= 0 else cerebras_pool_size
             if file_cerebras:
-                by_provider["cerebras"] = file_cerebras[:cerebras_pool_size]
+                by_provider["cerebras"] = file_cerebras if limit is None else file_cerebras[:limit]
             else:
-                by_provider["cerebras"] = by_provider["cerebras"][:cerebras_pool_size]
+                current = by_provider["cerebras"]
+                by_provider["cerebras"] = current if limit is None else current[:limit]
 
         if not by_provider:
             raise LLMRouterError(
-                "No API keys loaded. Provide AGENT_KEYS_FILE (keys.txt) or CEREBRAS_API_KEY/OPENROUTER_API_KEY."
+                "No API keys loaded. Provide AGENT_KEYS_FILE (keys.txt) or CEREBRAS_API_KEY/FALLBACK_API_KEY."
             )
 
         return by_provider

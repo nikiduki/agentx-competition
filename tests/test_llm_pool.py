@@ -11,21 +11,21 @@ from llm_pool import LLMRouter, _expand_key_entries, infer_provider_from_key  # 
 
 def test_infer_provider_from_key_prefixes():
     assert infer_provider_from_key("csk-abcdef") == "cerebras"
-    assert infer_provider_from_key("sk-or-v1-abcdef") == "openrouter"
-    assert infer_provider_from_key("or-abcdef") == "openrouter"
+    assert infer_provider_from_key("sk-or-v1-abcdef") is None
+    assert infer_provider_from_key("or-abcdef") is None
     assert infer_provider_from_key("random") is None
 
 
 def test_expand_key_entries_supports_escaped_newlines_and_commas():
     raw = (
         "cerebras:csk-key-111111\\n"
-        "cerebras:csk-key-222222,openrouter:sk-or-v1-abcdef;"
+        "cerebras:csk-key-222222,unknown:abc123;"
         "cerebras:csk-key-333333"
     )
     assert _expand_key_entries(raw) == [
         "cerebras:csk-key-111111",
         "cerebras:csk-key-222222",
-        "openrouter:sk-or-v1-abcdef",
+        "unknown:abc123",
         "cerebras:csk-key-333333",
     ]
 
@@ -69,7 +69,7 @@ def test_router_rotates_keys_on_network_error(monkeypatch):
 def test_router_parses_inline_escaped_newline_pool(monkeypatch):
     monkeypatch.setenv(
         "AGENT_KEYS_INLINE",
-        "cerebras:csk-key-111111\\ncerebras:csk-key-222222\\nopenrouter:sk-or-v1-test",
+        "cerebras:csk-key-111111\\ncerebras:csk-key-222222\\nunknown:abc123",
     )
     monkeypatch.setenv("AGENT_MODEL_CANDIDATES", "cerebras:qwen-3-235b-a22b-instruct-2507")
     monkeypatch.setenv("AGENT_KEYS_FILE", "/tmp/does-not-exist-keys.txt")
@@ -166,21 +166,54 @@ def test_default_model_candidates_match_policy(monkeypatch):
     models = [(c.provider, c.model) for c in router.model_candidates]
     assert models == [
         ("cerebras", "qwen-3-235b-a22b-instruct-2507"),
-        ("openrouter", "minimax/minimax-m2.5:free"),
     ]
 
 
-def test_cerebras_pool_uses_first_10_keys_from_file(monkeypatch, tmp_path):
+def test_cerebras_pool_uses_all_keys_from_file_by_default(monkeypatch, tmp_path):
     key_lines = [f"csk-key-{i:02d}" for i in range(1, 13)]
     keys_file = tmp_path / "keys.txt"
     keys_file.write_text("\n".join(key_lines) + "\n", encoding="utf-8")
 
     monkeypatch.setenv("AGENT_KEYS_FILE", str(keys_file))
     monkeypatch.setenv("AGENT_MODEL_CANDIDATES", "cerebras:qwen-3-235b-a22b-instruct-2507")
-    monkeypatch.setenv("AGENT_CEREBRAS_POOL_SIZE", "10")
+    monkeypatch.delenv("AGENT_CEREBRAS_POOL_SIZE", raising=False)
     monkeypatch.delenv("AGENT_KEYS_INLINE", raising=False)
 
     router = LLMRouter()
     cerebras_slots = router.keys_by_provider.get("cerebras", [])
-    assert len(cerebras_slots) == 10
-    assert [slot.key for slot in cerebras_slots] == key_lines[:10]
+    assert len(cerebras_slots) == 12
+    assert [slot.key for slot in cerebras_slots] == key_lines
+
+
+def test_cerebras_pool_size_can_limit_keys(monkeypatch, tmp_path):
+    key_lines = [f"csk-key-{i:02d}" for i in range(1, 13)]
+    keys_file = tmp_path / "keys.txt"
+    keys_file.write_text("\n".join(key_lines) + "\n", encoding="utf-8")
+
+    monkeypatch.setenv("AGENT_KEYS_FILE", str(keys_file))
+    monkeypatch.setenv("AGENT_MODEL_CANDIDATES", "cerebras:qwen-3-235b-a22b-instruct-2507")
+    monkeypatch.setenv("AGENT_CEREBRAS_POOL_SIZE", "5")
+    monkeypatch.delenv("AGENT_KEYS_INLINE", raising=False)
+
+    router = LLMRouter()
+    cerebras_slots = router.keys_by_provider.get("cerebras", [])
+    assert len(cerebras_slots) == 5
+    assert [slot.key for slot in cerebras_slots] == key_lines[:5]
+
+
+def test_optional_fallback_provider_is_added_only_when_configured(monkeypatch):
+    monkeypatch.setenv("AGENT_KEYS_INLINE", "cerebras:csk-key-111111")
+    monkeypatch.setenv("FALLBACK_BASE_URL", "https://example.invalid/v1")
+    monkeypatch.setenv("FALLBACK_API_KEY", "sk-fallback-123456")
+    monkeypatch.setenv("AGENT_FALLBACK_MODEL", "gemini-2.5-flash")
+    monkeypatch.delenv("AGENT_KEYS_FILE", raising=False)
+
+    router = LLMRouter()
+    models = [(c.provider, c.model) for c in router.model_candidates]
+    assert models == [
+        ("cerebras", "qwen-3-235b-a22b-instruct-2507"),
+        ("fallback", "gemini-2.5-flash"),
+    ]
+    fallback_slots = router.keys_by_provider.get("fallback", [])
+    assert len(fallback_slots) == 1
+    assert fallback_slots[0].key == "sk-fallback-123456"

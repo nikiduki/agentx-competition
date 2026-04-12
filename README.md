@@ -5,7 +5,7 @@ Policy-aware purple agent for **tau2-agentbeats** with:
 - structured decision controller (one action per turn)
 - strict JSON normalization / safe fallback behavior
 - domain playbooks (airline / retail / telecom)
-- provider/model failover routing for free models (Cerebras/OpenRouter)
+- provider/key failover routing for Cerebras (+ optional OpenAI-compatible fallback)
 
 This project is based on the official purple baseline template, but the controller/prompting architecture is rewritten.
 
@@ -42,23 +42,27 @@ The agent loads keys in this order:
 1. `AGENT_KEYS_INLINE` (multi-line `provider:key`)
 2. `AGENT_KEYS_CSV` (comma-separated)
 3. `AGENT_KEYS_FILE` (default `keys.txt`, one key per line)
-4. single-key env fallback (`CEREBRAS_API_KEY`, `OPENROUTER_API_KEY`)
+4. single-key env fallback (`CEREBRAS_API_KEY`)
+5. optional generic fallback env (`FALLBACK_API_KEY`) with `FALLBACK_BASE_URL` + `AGENT_FALLBACK_MODEL`
 
 Key policy:
-- for **Cerebras**, only the **first discovered key** is used
-- for **OpenRouter**, standard env/file loading applies
+- for **Cerebras**, a **key pool** is used (`AGENT_CEREBRAS_POOL_SIZE`, default 0 = all keys)
+- on key/provider errors (401/429/timeout), the router switches to the next key
+- optional provider `fallback` is used only if all three are set:
+  - `FALLBACK_BASE_URL`
+  - `FALLBACK_API_KEY`
+  - `AGENT_FALLBACK_MODEL`
 
 Supported key inference by prefix:
 
 - `csk-...` -> `cerebras`
-- `sk-or-...` / `or-...` -> `openrouter`
 
 Example `keys.txt`:
 
 ```text
 cerebras:csk-...
 cerebras:csk-...
-openrouter:sk-or-...
+fallback:sk-...
 ```
 
 ---
@@ -111,7 +115,7 @@ On tau2 benchmark page:
 - pass config values:
   - `agent_model_candidates`
   - `agent_provider_priority`
-  - `agent_keys_inline` (or provider single keys)
+  - `agent_keys_inline` (or `cerebras_api_key`)
 
 ### Manual submit
 

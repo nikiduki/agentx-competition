@@ -135,6 +135,26 @@ def test_router_rotates_cerebras_keys_on_http_429(monkeypatch, tmp_path):
     assert response["choices"][0]["message"]["content"]
 
 
+def test_router_sticks_to_last_successful_key(monkeypatch):
+    monkeypatch.setenv("AGENT_MODEL_CANDIDATES", "cerebras:qwen-3-235b-a22b-instruct-2507")
+    monkeypatch.setenv("AGENT_KEYS_INLINE", "cerebras:csk-key-111111\ncerebras:csk-key-222222")
+    monkeypatch.setenv("AGENT_KEYS_FILE", "/tmp/does-not-exist-keys.txt")
+
+    router = LLMRouter()
+    calls: list[str] = []
+
+    def fake_post_chat_completion(*, base_url, key, model, messages, response_format, temperature, max_tokens):
+        calls.append(key)
+        return {"choices": [{"message": {"content": '{"name":"respond","arguments":{"content":"ok"}}'}}]}
+
+    monkeypatch.setattr(router, "_post_chat_completion", fake_post_chat_completion)
+
+    router.complete_chat(messages=[{"role": "user", "content": "hi"}], response_format={"type": "json_object"})
+    router.complete_chat(messages=[{"role": "user", "content": "hi again"}], response_format={"type": "json_object"})
+
+    assert calls == ["csk-key-111111", "csk-key-111111"]
+
+
 def test_router_raises_after_all_failures(monkeypatch):
     monkeypatch.setenv("AGENT_MODEL_CANDIDATES", "cerebras:llama3.1-8b")
     monkeypatch.setenv("AGENT_KEYS_INLINE", "cerebras:csk-key-111111")

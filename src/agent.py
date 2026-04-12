@@ -615,7 +615,7 @@ def normalize_action(controller: dict[str, Any], state: ConversationState) -> di
                 continue
             inferred = infer_missing_entity(key, state)
             if inferred is not None:
-                args[key] = inferred
+                args[key] = [inferred] if key.endswith("_ids") else inferred
 
         missing_required = _next_missing(
             [k for k in required_keys if isinstance(k, str)],
@@ -720,6 +720,22 @@ def update_known_entities(state: ConversationState, text: str) -> None:
 
 def infer_missing_entity(required_key: str, state: ConversationState) -> str | None:
     key = _entity_key(required_key)
+
+    # Common plural forms used by batch tools.
+    if key.endswith("_ids"):
+        singular = key[:-1]  # reservation_ids -> reservation_id
+        direct_plural = state.known_entities.get(key, [])
+        if direct_plural:
+            return direct_plural[-1]
+        direct_singular = state.known_entities.get(singular, [])
+        if direct_singular:
+            return direct_singular[-1]
+        if singular == "user_id" and state.known_user_ids:
+            return state.known_user_ids[-1]
+        if singular == "reservation_id" and state.known_reservation_ids:
+            return state.known_reservation_ids[-1]
+        return None
+
     direct = state.known_entities.get(key, [])
     if direct:
         return direct[-1]
@@ -756,7 +772,7 @@ def choose_anti_loop_action(state: ConversationState, current_input: str) -> dic
         for entry in state.transcript[-8:]
         if entry.get("role") == "assistant"
     ]
-    if len(recent_assistant) < 2:
+    if len(recent_assistant) < 1:
         return None
 
     respond_count = 0
@@ -773,7 +789,7 @@ def choose_anti_loop_action(state: ConversationState, current_input: str) -> dic
         else:
             tool_call_seen = True
 
-    if tool_call_seen or respond_count < 2:
+    if tool_call_seen or respond_count < 1:
         return None
 
     tool_names = set(state.contract.tool_names)

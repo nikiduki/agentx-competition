@@ -398,7 +398,8 @@ class LLMRouter:
                             temperature=temperature,
                             max_tokens=max_tokens,
                         )
-                        self.provider_offsets[candidate.provider] = idx + 1
+                        # Keep using the last successful key; rotate only on failures.
+                        self.provider_offsets[candidate.provider] = idx
                         return response
                     except httpx.HTTPStatusError as http_error:
                         status_code = http_error.response.status_code
@@ -420,17 +421,20 @@ class LLMRouter:
                             self.cooldown_until[(candidate.provider, idx)] = time.time() + 60 * 30
                         elif retryable:
                             self.cooldown_until[(candidate.provider, idx)] = time.time() + 10
+                        self.provider_offsets[candidate.provider] = idx + 1
 
                         errors.append(
                             f"{slot.label} {candidate.model} -> HTTP {status_code}"
                         )
                     except (httpx.RequestError, TimeoutError) as net_error:
                         self.cooldown_until[(candidate.provider, idx)] = time.time() + 5
+                        self.provider_offsets[candidate.provider] = idx + 1
                         errors.append(
                             f"{slot.label} {candidate.model} -> network {type(net_error).__name__}"
                         )
                     except json.JSONDecodeError:
                         self.cooldown_until[(candidate.provider, idx)] = time.time() + 3
+                        self.provider_offsets[candidate.provider] = idx + 1
                         errors.append(
                             f"{slot.label} {candidate.model} -> invalid JSON response"
                         )

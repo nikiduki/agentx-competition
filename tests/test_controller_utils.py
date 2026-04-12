@@ -201,3 +201,37 @@ def test_normalize_action_handles_non_list_tool_specs():
     }
     action = normalize_action(controller, state)
     assert action == {"name": "known_tool", "arguments": {"x": "y"}}
+
+
+def test_normalize_action_autofills_plural_required_ids():
+    state = _state_with_tools("batch_tool")
+    state.contract.tool_specs["batch_tool"] = {
+        "allowed_keys": ["reservation_ids", "x"],
+        "required_keys": ["reservation_ids"],
+    }
+    update_known_entities(state, "Reservation ID EHGLP3")
+    controller = {
+        "mode": "act",
+        "policy_status": "allowed",
+        "selected_action": {"name": "batch_tool", "arguments": {"x": "y"}},
+    }
+    action = normalize_action(controller, state)
+    assert action == {"name": "batch_tool", "arguments": {"x": "y", "reservation_ids": ["EHGLP3"]}}
+
+
+def test_choose_anti_loop_action_triggers_after_single_clarification():
+    state = _state_with_tools("get_reservation_details")
+    state.turn_count = 2
+    state.transcript = [
+        {
+            "role": "assistant",
+            "content": '{"name":"respond","arguments":{"content":"Please provide reservation id to continue."}}',
+        },
+    ]
+    update_known_entities(state, "Reservation ID EHGLP3")
+
+    action = choose_anti_loop_action(state, "id: EHGLP3")
+    assert action == {
+        "name": "get_reservation_details",
+        "arguments": {"reservation_id": "EHGLP3"},
+    }
